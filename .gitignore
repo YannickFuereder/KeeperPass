@@ -1,0 +1,9 @@
+/target/
+bin/
+obj/
+*.user
+.vs/
+node_modules/
+dist/
+/app/src-tauri/binaries/
+/release/

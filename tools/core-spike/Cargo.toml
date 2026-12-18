@@ -1,0 +1,12 @@
+[package]
+name = "core-spike"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+kp-ipc = { path = "../../crates/kp-ipc" }
+serde_json.workspace = true
+rpassword.workspace = true
+windows-sys.workspace = true

@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="KeeperPass.Engine.Tests/KeeperPass.Engine.Tests.csproj" />
+  <Project Path="KeeperPass.Engine/KeeperPass.Engine.csproj" />
+</Solution>

@@ -1,0 +1,16 @@
+id          = "command"
+name        = "Command"
+version     = "1.0.0"
+runtime     = "builtin"
+description = "Runs KeePass-style cmd:// templates from the entry's keeperpass:url-override field. Placeholders such as {USERNAME} and {PASSWORD} are filled in; values on a command line are visible to other programs."
+
+[[action]]
+id    = "run"
+label = "Run command"
+icon  = "square-terminal"
+  [action.match]
+  url_override_prefix = "cmd://"
+
+[permissions]
+fields       = ["*"]
+capabilities = ["process.spawn:*"]

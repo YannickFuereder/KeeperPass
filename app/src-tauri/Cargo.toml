@@ -1,0 +1,62 @@
+[package]
+name = "keeperpass"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+name = "keeperpass_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+kp-ipc = { path = "../../crates/kp-ipc" }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
+toml = "0.8"
+sha2.workspace = true
+base64.workspace = true
+ssh-encoding = { version = "0.2", features = ["alloc"] }
+ssh-key = { version = "0.6", features = ["alloc", "encryption", "ed25519", "rsa", "p256", "p384"] }
+rsa = { version = "0.9", features = ["pem"] }
+ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
+p256 = { version = "0.13", features = ["pkcs8", "pem", "ecdsa"] }
+p384 = { version = "0.13", features = ["pkcs8", "pem", "ecdsa"] }
+pkcs8 = { version = "0.10", features = ["pem", "encryption", "alloc"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+zeroize.workspace = true
+thiserror.workspace = true
+windows = { version = "0.61", features = [
+    "Foundation",
+    "Security_Credentials_UI",
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_WinRT",
+] }
+windows-future = "0.2"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_ErrorReporting",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
