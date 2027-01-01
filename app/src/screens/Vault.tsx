@@ -219,7 +219,7 @@ export function Vault(props: { settings: Settings; onSettingsChanged: (s: Settin
     }
   };
 
-  // URL override, then a plugin claiming the scheme (rdp://, ssh://), then the browser.
+  // URL override, then a plugin claiming the scheme (e.g. rdp://), then the browser.
   const openWebsite = async (r: RecordMeta) => {
     try {
       const res = await api.openEntryUrl(r.uid);

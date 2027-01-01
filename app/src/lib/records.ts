@@ -81,7 +81,19 @@ const META_LABELS: Record<string, string> = {
   "keeperpass:autotype": "Auto-Type sequence",
   "keeperpass:autotype-window": "Auto-Type windows",
   "keeperpass:url-override": "URL override",
+  "keeperpass:default-action": "Default action",
+  "keeperpass:vpn": "Needs VPN",
 };
+
+/** Per-entry KeeperPass settings, stored as custom fields so they are shared with the record. */
+export const DEFAULT_ACTION_FIELD = "keeperpass:default-action";
+export const VPN_FIELD = "keeperpass:vpn";
+
+/** The value of a keeperpass:* custom field, if set. */
+export function metaValue(r: RecordMeta, label: string): string | undefined {
+  const f = r.fields.find((x) => x.label?.toLowerCase() === label);
+  return f ? fieldText(f).trim() || undefined : undefined;
+}
 
 export function fieldLabel(f: { type: string; label?: string | null }): string {
   if (f.label && META_LABELS[f.label.toLowerCase()]) return META_LABELS[f.label.toLowerCase()];

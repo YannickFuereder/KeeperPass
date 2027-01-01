@@ -1,0 +1,68 @@
+id          = "ssh-agent"
+name        = "SSH agent"
+version     = "2.0.0"
+runtime     = "process"
+entry       = "keeperpass-ssh-agent.exe"
+description = "Your SSH agent: ssh, git and scp use the keys in your vault without the Windows ssh-agent service. Keys stay in this plugin's memory and are dropped when KeeperPass locks."
+
+# Runs in the background while the vault is unlocked; stopped (and its memory gone) on lock.
+[service]
+  # Handed over at start: every entry with a private key, while "vault_keys" is on.
+  [service.feed]
+  has_fields   = ["privateKey"]
+  when_setting = "vault_keys"
+
+[tab]
+label = "SSH agent"
+  [[tab.button]]
+  command = "clear"
+  label   = "Remove all keys now"
+
+[[setting]]
+id      = "vault_keys"
+type    = "bool"
+default = true
+label   = "Offer every SSH key in the vault"
+hint    = "Hands the private key of each entry that has one to the agent when the vault unlocks. Off: only keys you add from an entry."
+
+[[action]]
+id    = "add"
+label = "Add key to SSH agent"
+icon  = "key-round"
+  [action.match]
+  has_fields   = ["privateKey"]
+  service_holds = false
+
+[[action]]
+id    = "add-timed"
+label = "Add key to SSH agent for a while"
+icon  = "timer"
+  [action.match]
+  has_fields   = ["privateKey"]
+  service_holds = false
+  [action.params]
+  minutes = { type = "number", default = 60, label = "Minutes" }
+
+[[action]]
+id    = "remove"
+label = "Remove key from SSH agent"
+icon  = "key-round"
+  [action.match]
+  service_holds = true
+
+[[action]]
+id    = "session"
+label = "Open SSH session"
+icon  = "terminal"
+default_for_schemes = ["ssh"]
+  [action.match]
+  record_types = ["sshKeys"]
+  url_schemes  = ["ssh"]
+  [[action.match.content]]
+  fields  = ["host", "url", "title", "text", "custom:*"]
+  pattern = "host_port"
+  ports   = [22]
+
+[permissions]
+fields       = ["privateKey", "passphrase", "login"]
+capabilities = ["pipe:openssh-ssh-agent", "process.spawn:wt.exe", "process.spawn:ssh.exe"]

@@ -87,6 +87,20 @@ export function SettingsDialog(props: { settings: Settings; onSaved: (s: Setting
           </Option>
         </Section>
 
+        <Section title="Window">
+          <Option label="Closing the window" hint="Hidden or minimized, KeeperPass keeps running and its hotkeys keep working.">
+            <select
+              class="input h-8 w-44"
+              value={s().close_action}
+              onChange={(e) => set("close_action", e.currentTarget.value as Settings["close_action"])}
+            >
+              <option value="tray">Hides it to the tray</option>
+              <option value="minimize">Minimizes it to the taskbar</option>
+              <option value="quit">Quits KeeperPass</option>
+            </select>
+          </Option>
+        </Section>
+
         <Section title="Auto-Type">
           <Option label="Global hotkey" hint="Types into the window in front, picking the entry by window title.">
             <HotkeyInput value={s().autotype_hotkey} onChange={(v) => set("autotype_hotkey", v)} />
@@ -110,7 +124,7 @@ export function SettingsDialog(props: { settings: Settings; onSaved: (s: Setting
           <Option label="Global hotkey" hint="Opens the search popup from anywhere.">
             <HotkeyInput value={s().quick_hotkey} onChange={(v) => set("quick_hotkey", v)} />
           </Option>
-          <Option label="Enter does" hint="Tab always shows every action.">
+          <Option label="Enter does" hint="Entries with a default action, such as Remote Desktop, run that instead. Tab shows every action.">
             <select
               class="input h-8 w-44"
               value={s().quick_action}

@@ -24,6 +24,7 @@ const SEQ = "keeperpass:autotype";
 const WIN = "keeperpass:autotype-window";
 const URL_OVERRIDE = "keeperpass:url-override";
 const DEFAULT_ACTION = "keeperpass:default-action";
+const VPN = "keeperpass:vpn";
 const isMeta = (label?: string | null) => !!label && label.toLowerCase().startsWith("keeperpass:");
 
 const CUSTOM_TYPES = ["text", "secret", "multiline", "url", "login", "email", "phone", "pinCode", "oneTimeCode", "date"];
@@ -352,7 +353,7 @@ export function EntryEditor(props: {
 
           <details
             class="rounded-md border border-zinc-200 dark:border-zinc-800"
-            open={!!getMeta(URL_OVERRIDE) || !!getMeta(DEFAULT_ACTION)}
+            open={!!getMeta(URL_OVERRIDE) || !!getMeta(DEFAULT_ACTION) || !!getMeta(VPN)}
           >
             <summary class="cursor-default px-3 py-2 text-[11.5px] font-semibold uppercase tracking-wider text-zinc-500">
               Plugins
@@ -382,9 +383,18 @@ export function EntryEditor(props: {
                   </For>
                 </select>
               </Labeled>
+              <Labeled label="Needs VPN">
+                <input
+                  class="input h-9 text-[12.5px]"
+                  placeholder="e.g. Office VPN. Shown as a reminder before you connect."
+                  value={getMeta(VPN)}
+                  onInput={(e) => setMeta(VPN, e.currentTarget.value)}
+                />
+              </Labeled>
               <p class="text-[11.5px] leading-relaxed text-zinc-500">
                 Placeholders: <code>{"{USERNAME} {PASSWORD} {HOST} {URL} {TITLE} {NOTES} {TOTP} {S:Field}"}</code>. Or{" "}
-                <code>plugin:rdp/connect</code> to run a plugin action. The default action is listed first everywhere.
+                <code>plugin:rdp/connect</code> to run a plugin action. The default action is listed first everywhere, and Enter in quick search runs it.
+                These settings are saved as <code>keeperpass:</code> custom fields, so people you share the entry with get them too.
               </p>
             </div>
           </details>

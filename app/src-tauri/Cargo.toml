@@ -20,14 +20,6 @@ tauri-plugin-updater = "2"
 regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
 toml = "0.8"
 sha2.workspace = true
-base64.workspace = true
-ssh-encoding = { version = "0.2", features = ["alloc"] }
-ssh-key = { version = "0.6", features = ["alloc", "encryption", "ed25519", "rsa", "p256", "p384"] }
-rsa = { version = "0.9", features = ["pem"] }
-ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
-p256 = { version = "0.13", features = ["pkcs8", "pem", "ecdsa"] }
-p384 = { version = "0.13", features = ["pkcs8", "pem", "ecdsa"] }
-pkcs8 = { version = "0.10", features = ["pem", "encryption", "alloc"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
@@ -50,6 +42,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_ErrorReporting",
+    "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",

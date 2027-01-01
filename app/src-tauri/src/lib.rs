@@ -47,10 +47,12 @@ struct Settings {
     trusted_scripts: bool,
     /// Built-in plugins the user turned on. All are off until then.
     enabled_plugins: Vec<String>,
-    /// Removes the SSH keys KeeperPass added when the vault locks.
-    ssh_remove_on_lock: bool,
+    /// Values of the plugins' own options, by plugin id. Changed only through plugin_setting_set.
+    plugin_settings: std::collections::BTreeMap<String, serde_json::Map<String, Value>>,
     /// Checks for updates and downloads them in the background.
     auto_update: bool,
+    /// What closing the main window does: "tray" (hide), "minimize" (taskbar) or "quit".
+    close_action: String,
 }
 
 impl Default for Settings {
@@ -64,8 +66,9 @@ impl Default for Settings {
             quick_action: "autotype".into(),
             trusted_scripts: false,
             enabled_plugins: Vec::new(),
-            ssh_remove_on_lock: true,
+            plugin_settings: Default::default(),
             auto_update: true,
+            close_action: "tray".into(),
         }
     }
 }
@@ -99,6 +102,9 @@ impl Settings {
         }
         if !["autotype", "copy-password", "open-url"].contains(&self.quick_action.as_str()) {
             self.quick_action = "autotype".into();
+        }
+        if !["tray", "minimize", "quit"].contains(&self.close_action.as_str()) {
+            self.close_action = "tray".into();
         }
         self
     }
@@ -182,6 +188,7 @@ fn on_auth_step(app: &AppHandle, step: &Value) {
 fn after_step(app: &AppHandle, step: Value) -> Value {
     if step["state"] == "connected" {
         app.state::<Core>().set_phase(Phase::Unlocked);
+        sync_services(app, None);
     }
     step
 }
@@ -196,14 +203,20 @@ fn lock_vault(app: &AppHandle, reason: &'static str) {
         let has_user = core.last.lock().unwrap().username.is_some();
         core.set_phase(if has_user { Phase::Locked } else { Phase::Login });
         clear_clipboard_now(&core);
-        if core.settings.lock().unwrap().ssh_remove_on_lock {
-            app.state::<plugins::ssh_agent::AgentKeys>().remove_all();
-        }
+        // Service plugins hold secrets in their own memory; they run only while unlocked.
+        app.state::<plugins::service::Services>().stop_all();
         if let Err(e) = core.engine.restart(&app) {
             let _ = app.emit("engine-error", e.to_string());
         }
         let _ = app.emit("locked", reason);
     });
+}
+
+/// Starts and stops service plugins to match the vault state and the user's approvals;
+/// `restart` restarts one service (its options changed, or the user asked).
+fn sync_services(app: &AppHandle, restart: Option<String>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { plugins::service::sync(&app, restart.as_deref()).await });
 }
 
 fn clear_clipboard_now(core: &Core) {
@@ -255,14 +268,19 @@ fn set_settings(app: AppHandle, core: State<'_, Core>, settings: Settings) -> Cm
         return Err(CmdError::new("settings", e));
     }
     let old = core.settings.lock().unwrap().clone();
+    let scripts_changed = old.trusted_scripts != settings.trusted_scripts;
     // Changed only through plugin_set_enabled.
     settings.enabled_plugins = old.enabled_plugins.clone();
+    settings.plugin_settings = old.plugin_settings.clone();
     if let Err(e) = register_hotkeys(&app, &settings, Some(&old)) {
         let _ = register_hotkeys(&app, &old, Some(&settings));
         return Err(CmdError::new("settings", e));
     }
     settings.save().map_err(|e| CmdError::new("settings", e.to_string()))?;
     *core.settings.lock().unwrap() = settings.clone();
+    if scripts_changed {
+        sync_services(&app, None);
+    }
     Ok(json!(settings))
 }
 
@@ -633,6 +651,7 @@ async fn logout(app: AppHandle, core: State<'_, Core>) -> CmdResult<()> {
     let _ = core.engine.call("auth.logout", Value::Null).await;
     *core.last.lock().unwrap() = LastUser::default();
     core.set_phase(Phase::Login);
+    app.state::<plugins::service::Services>().stop_all();
     clear_clipboard_now(&core);
     core.engine.restart(&app)?;
     let _ = app.emit("locked", "logout");
@@ -640,9 +659,11 @@ async fn logout(app: AppHandle, core: State<'_, Core>) -> CmdResult<()> {
 }
 
 #[tauri::command]
-async fn vault_sync(core: State<'_, Core>) -> CmdResult<Value> {
+async fn vault_sync(app: AppHandle, core: State<'_, Core>) -> CmdResult<Value> {
     core.require_unlocked()?;
-    Ok(core.engine.call("vault.sync", Value::Null).await?)
+    let result = core.engine.call("vault.sync", Value::Null).await?;
+    plugins::service::refeed(&app).await;
+    Ok(result)
 }
 
 /// Asks where to save an attachment, then lets the engine decrypt it straight to that file.
@@ -833,20 +854,27 @@ fn plugins_list(core: State<'_, Core>, host: State<'_, plugins::PluginHost>) -> 
 }
 
 #[tauri::command]
-fn plugins_reload(core: State<'_, Core>, host: State<'_, plugins::PluginHost>) -> Value {
+fn plugins_reload(app: AppHandle, core: State<'_, Core>, host: State<'_, plugins::PluginHost>) -> Value {
     host.reload();
+    sync_services(&app, None);
     host.list(&plugins::Policy::of(&core))
 }
 
 #[tauri::command]
-fn plugin_approve(core: State<'_, Core>, host: State<'_, plugins::PluginHost>, id: String) -> CmdResult<Value> {
+fn plugin_approve(app: AppHandle, core: State<'_, Core>, host: State<'_, plugins::PluginHost>, id: String) -> CmdResult<Value> {
     host.reload();
     host.approve(&id).map_err(|e| CmdError::new("plugin", e))?;
+    sync_services(&app, None);
     Ok(host.list(&plugins::Policy::of(&core)))
 }
 
 #[tauri::command]
-fn plugin_set_enabled(core: State<'_, Core>, host: State<'_, plugins::PluginHost>, id: String, enabled: bool) -> CmdResult<Value> {
+fn plugin_set_enabled(
+    core: State<'_, Core>,
+    host: State<'_, plugins::PluginHost>,
+    id: String,
+    enabled: bool,
+) -> CmdResult<Value> {
     let builtin = host.list(&plugins::Policy::of(&core))["plugins"]
         .as_array()
         .is_some_and(|l| l.iter().any(|p| p["id"] == id.as_str() && p["builtin"] == true));
@@ -857,11 +885,32 @@ fn plugin_set_enabled(core: State<'_, Core>, host: State<'_, plugins::PluginHost
         let mut s = core.settings.lock().unwrap();
         s.enabled_plugins.retain(|x| *x != id);
         if enabled {
-            s.enabled_plugins.push(id);
+            s.enabled_plugins.push(id.clone());
         }
         s.clone()
     };
     snapshot.save().map_err(|e| CmdError::new("settings", e.to_string()))?;
+    Ok(host.list(&plugins::Policy::of(&core)))
+}
+
+/// Sets one of a plugin's own options (declared in its manifest).
+#[tauri::command]
+fn plugin_setting_set(
+    app: AppHandle,
+    core: State<'_, Core>,
+    host: State<'_, plugins::PluginHost>,
+    id: String,
+    key: String,
+    value: Value,
+) -> CmdResult<Value> {
+    host.check_setting(&id, &key, &value).map_err(|e| CmdError::new("plugin", e))?;
+    let snapshot = {
+        let mut s = core.settings.lock().unwrap();
+        s.plugin_settings.entry(id.clone()).or_default().insert(key, value);
+        s.clone()
+    };
+    snapshot.save().map_err(|e| CmdError::new("settings", e.to_string()))?;
+    sync_services(&app, Some(id));
     Ok(host.list(&plugins::Policy::of(&core)))
 }
 
@@ -875,11 +924,11 @@ fn plugin_revoke(core: State<'_, Core>, host: State<'_, plugins::PluginHost>, id
 async fn plugin_actions(
     core: State<'_, Core>,
     host: State<'_, plugins::PluginHost>,
-    agent: State<'_, plugins::ssh_agent::AgentKeys>,
+    services: State<'_, plugins::service::Services>,
     uid: String,
 ) -> CmdResult<Vec<Value>> {
     let view = plugins::load_view(&core, &uid).await?;
-    Ok(host.offered(&view, &plugins::Policy::of(&core), agent.has(&uid)))
+    Ok(host.offered(&view, &plugins::Policy::of(&core), &|plugin| services.holds(plugin, &uid)))
 }
 
 #[tauri::command]
@@ -905,14 +954,27 @@ fn activity_log(limit: Option<usize>) -> Vec<Value> {
     plugins::read_activity(limit.unwrap_or(200).min(2000))
 }
 
+/// What a service plugin's tab shows: its own status while it runs, otherwise why it does not.
 #[tauri::command]
-fn ssh_agent_keys(agent: State<'_, plugins::ssh_agent::AgentKeys>) -> Value {
-    agent.list()
+async fn plugin_status(app: AppHandle, id: String) -> Value {
+    app.state::<plugins::service::Services>().status(&app, &id).await
 }
 
+/// Sends one of the commands a plugin's tab declares (`[[tab.button]]`).
 #[tauri::command]
-fn ssh_agent_clear(agent: State<'_, plugins::ssh_agent::AgentKeys>) -> Value {
-    json!({ "removed": agent.remove_all() })
+async fn plugin_command(app: AppHandle, host: State<'_, plugins::PluginHost>, id: String, command: String) -> CmdResult<Value> {
+    if !host.has_button(&id, &command) {
+        return Err(CmdError::new("plugin", "Unknown command."));
+    }
+    let notify = app.state::<plugins::service::Services>().command(&id, &command).await?;
+    Ok(json!({ "message": notify }))
+}
+
+/// Restarts a service plugin (it gets the vault's entries again).
+#[tauri::command]
+async fn plugin_restart(app: AppHandle, id: String) -> Value {
+    plugins::service::sync(&app, Some(&id)).await;
+    app.state::<plugins::service::Services>().status(&app, &id).await
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -929,7 +991,7 @@ fn show_main(app: &AppHandle) {
 fn before_exit(app: &AppHandle) {
     let core = app.state::<Core>();
     clear_clipboard_now(&core);
-    app.state::<plugins::ssh_agent::AgentKeys>().remove_all();
+    app.state::<plugins::service::Services>().stop_all();
     core.engine.stop();
 }
 
@@ -1001,7 +1063,7 @@ pub fn run() {
         .manage(QuickState::default())
         .manage(updater::UpdateState::default())
         .manage(plugins::PluginHost::load())
-        .manage(plugins::ssh_agent::AgentKeys::default())
+        .manage(plugins::service::Services::default())
         .manage(Core {
             engine: Engine::new(),
             phase: Mutex::new(Phase::Starting),
@@ -1056,16 +1118,26 @@ pub fn run() {
                 .build()?;
             build_tray(&handle)?;
 
-            let agent_handle = handle.clone();
-            thread::spawn(move || agent_handle.state::<plugins::ssh_agent::AgentKeys>().cleanup_leftovers());
-            plugins::ssh_agent::start_expiry_timer(handle.clone());
             updater::start(handle.clone());
             Ok(())
         })
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                let _ = window.hide();
+                if window.label() != "main" {
+                    let _ = window.hide();
+                    return;
+                }
+                let action = window.app_handle().state::<Core>().settings.lock().unwrap().close_action.clone();
+                match action.as_str() {
+                    "quit" => quit(window.app_handle()),
+                    "minimize" => {
+                        let _ = window.minimize();
+                    }
+                    _ => {
+                        let _ = window.hide();
+                    }
+                }
             }
             WindowEvent::Focused(false) if window.label() == "quick" => {
                 let _ = window.hide();
@@ -1110,13 +1182,15 @@ pub fn run() {
             plugins_open_folder,
             plugin_approve,
             plugin_revoke,
+            plugin_setting_set,
             plugin_set_enabled,
             plugin_actions,
             plugin_run,
             open_entry_url,
             activity_log,
-            ssh_agent_keys,
-            ssh_agent_clear,
+            plugin_status,
+            plugin_command,
+            plugin_restart,
             update_status,
             update_check,
             update_install,

@@ -4,13 +4,15 @@
 //! the one entry the user chose; secret values are fetched just in time, handed over, zeroed,
 //! and every handover is written to the activity log (names only, never values).
 //!
-//! Runtimes: `builtin` (compiled in) and `process` (the user's own scripts, off unless "trusted
-//! scripts" is on, each approved by hash). `wasm` is planned and not loaded yet.
+//! Runtimes: `builtin` (compiled in) and `process` (the user's own scripts and programs, off
+//! unless "trusted scripts" is on, each approved by hash). A process plugin with a `[service]`
+//! table runs in the background while the vault is unlocked (see `service`). `wasm` is planned
+//! and not loaded yet.
 
 mod command;
 pub mod matchers;
 mod rdp;
-pub mod ssh_agent;
+pub mod service;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -25,14 +27,12 @@ use zeroize::Zeroizing;
 
 use crate::{CmdError, CmdResult, Core};
 
-const BUILTIN: [&str; 3] = [
-    include_str!("builtin/rdp.toml"),
-    include_str!("builtin/ssh.toml"),
-    include_str!("builtin/command.toml"),
-];
+const BUILTIN: [&str; 2] = [include_str!("builtin/rdp.toml"), include_str!("builtin/command.toml")];
 
 pub const URL_OVERRIDE_FIELD: &str = "keeperpass:url-override";
 pub const DEFAULT_ACTION_FIELD: &str = "keeperpass:default-action";
+/// Free text naming the VPN an entry needs; shown as a reminder when an action runs.
+pub const VPN_FIELD: &str = "keeperpass:vpn";
 
 // ---------------------------------------------------------------------------------------------
 // Manifest
@@ -50,6 +50,74 @@ pub struct Manifest {
     pub actions: Vec<ActionDef>,
     #[serde(default)]
     pub permissions: Permissions,
+    /// A tab of its own in the Plugins dialog, shown while the plugin is on.
+    pub tab: Option<TabDef>,
+    /// Runs in the background while the vault is unlocked (process plugins).
+    pub service: Option<ServiceDef>,
+    /// Options the plugin's tab shows; values are kept per plugin in the settings.
+    #[serde(default, rename = "setting")]
+    pub settings: Vec<SettingDef>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TabDef {
+    pub label: String,
+    /// Buttons that send a `command` to the running service.
+    #[serde(default, rename = "button")]
+    pub buttons: Vec<TabButton>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TabButton {
+    pub command: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct ServiceDef {
+    pub feed: Option<FeedDef>,
+}
+
+/// Entries handed to a service when it starts (and after a vault sync), with the secrets of
+/// `permissions.fields`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct FeedDef {
+    #[serde(default)]
+    pub has_fields: Vec<String>,
+    #[serde(default)]
+    pub record_types: Vec<String>,
+    /// Only while this bool option of the plugin is on.
+    pub when_setting: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SettingDef {
+    pub id: String,
+    /// "bool", "number" or "string".
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub label: String,
+    pub hint: Option<String>,
+    pub default: Option<toml::Value>,
+}
+
+impl SettingDef {
+    fn default_value(&self) -> Value {
+        self.default.as_ref().map(toml_to_json).unwrap_or(match self.kind.as_str() {
+            "bool" => Value::Bool(false),
+            "number" => json!(0),
+            _ => json!(""),
+        })
+    }
+
+    fn accepts(&self, v: &Value) -> bool {
+        match self.kind.as_str() {
+            "bool" => v.is_boolean(),
+            "number" => v.is_number(),
+            "string" => v.is_string(),
+            _ => false,
+        }
+    }
 }
 
 fn builtin_runtime() -> String {
@@ -85,9 +153,9 @@ pub struct Match {
     /// Targets with these ports are dropped.
     #[serde(default)]
     pub exclude_ports: Vec<u16>,
-    /// Built-in state matcher of the SSH plugin: a key from this entry is in the agent.
-    #[serde(default)]
-    pub agent_key_added: bool,
+    /// For service plugins: offered only if the running service holds (true) or does not hold
+    /// (false) something of this entry (its `held` list).
+    pub service_holds: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -150,14 +218,27 @@ impl Plugin {
 pub struct Policy {
     pub trusted_scripts: bool,
     pub enabled_builtins: Vec<String>,
+    /// Values of the plugins' own options.
+    pub plugin_settings: BTreeMap<String, serde_json::Map<String, Value>>,
 }
 
 impl Policy {
     pub fn of(core: &Core) -> Self {
         let s = core.settings.lock().unwrap();
-        Self { trusted_scripts: s.trusted_scripts, enabled_builtins: s.enabled_plugins.clone() }
+        Self { trusted_scripts: s.trusted_scripts, enabled_builtins: s.enabled_plugins.clone(), plugin_settings: s.plugin_settings.clone() }
+    }
+
+    fn value(&self, p: &Plugin, def: &SettingDef) -> Value {
+        self.plugin_settings
+            .get(&p.manifest.id)
+            .and_then(|m| m.get(&def.id))
+            .filter(|v| def.accepts(v))
+            .cloned()
+            .unwrap_or_else(|| def.default_value())
     }
 }
+
+
 
 #[derive(Default)]
 pub struct PluginHost {
@@ -274,14 +355,64 @@ impl PluginHost {
                 "status": self.status(p, policy, &approvals),
                 "actions": p.manifest.actions.iter().map(|a| a.label.clone()).collect::<Vec<_>>(),
                 "permissions": p.manifest.permissions,
+                "tab": p.manifest.tab,
+                "service": service::Services::is_service(&p.manifest),
+                "feed": p.manifest.service.as_ref().and_then(|s| s.feed.clone()),
+                "settings": p.manifest.settings.iter().map(|d| json!({
+                    "id": d.id,
+                    "type": d.kind,
+                    "label": d.label,
+                    "hint": d.hint,
+                    "value": policy.value(p, d),
+                })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "errors": *self.errors.lock().unwrap(),
             "folder": user_plugin_dir(),
         })
     }
 
+    /// Whether the plugin's tab declares this command button.
+    pub fn has_button(&self, plugin: &str, command: &str) -> bool {
+        let plugins = self.plugins.read().unwrap();
+        plugins.iter().any(|p| p.manifest.id == plugin && p.manifest.tab.as_ref().is_some_and(|t| t.buttons.iter().any(|b| b.command == command)))
+    }
+
+    /// Service plugins that may run now: manifest, folder and approved hash.
+    pub fn services(&self, policy: &Policy) -> Vec<(Manifest, PathBuf, Option<String>)> {
+        let approvals = load_approvals();
+        let plugins = self.plugins.read().unwrap();
+        plugins
+            .iter()
+            .filter(|p| service::Services::is_service(&p.manifest) && self.status(p, policy, &approvals) == "enabled")
+            .filter_map(|p| p.dir.clone().map(|d| (p.manifest.clone(), d, p.hash.clone())))
+            .collect()
+    }
+
+    /// Every option of a plugin with its current value.
+    pub fn setting_values(&self, policy: &Policy, plugin: &str) -> serde_json::Map<String, Value> {
+        let plugins = self.plugins.read().unwrap();
+        plugins
+            .iter()
+            .find(|p| p.manifest.id == plugin)
+            .map(|p| p.manifest.settings.iter().map(|d| (d.id.clone(), policy.value(p, d))).collect())
+            .unwrap_or_default()
+    }
+
+    /// Checks a new value for a plugin's option.
+    pub fn check_setting(&self, plugin: &str, key: &str, value: &Value) -> Result<(), String> {
+        let plugins = self.plugins.read().unwrap();
+        let p = plugins.iter().find(|p| p.manifest.id == plugin).ok_or("Unknown plugin.")?;
+        let def = p.manifest.settings.iter().find(|d| d.id == key).ok_or("Unknown option.")?;
+        if def.accepts(value) {
+            Ok(())
+        } else {
+            Err(format!("{} expects a {} value.", def.label, def.kind))
+        }
+    }
+
     /// Actions offered for an entry, one per target.
-    pub fn offered(&self, view: &RecordView, policy: &Policy, agent_has: bool) -> Vec<Value> {
+    /// `holds(plugin)`: whether that running service plugin holds something of this entry.
+    pub fn offered(&self, view: &RecordView, policy: &Policy, holds: &dyn Fn(&str) -> bool) -> Vec<Value> {
         let approvals = load_approvals();
         let pinned = view.custom(DEFAULT_ACTION_FIELD);
         let plugins = self.plugins.read().unwrap();
@@ -292,7 +423,7 @@ impl PluginHost {
                 continue;
             }
             for (ai, a) in p.manifest.actions.iter().enumerate() {
-                let Some(targets) = evaluate(p, ai, a, view, agent_has) else { continue };
+                let Some(targets) = evaluate(p, ai, a, view, &|| holds(&p.manifest.id)) else { continue };
                 let reference = format!("plugin:{}/{}", p.manifest.id, a.id);
                 let is_pinned = pinned.as_deref() == Some(reference.as_str());
                 let entries: Vec<Option<String>> = if targets.is_empty() { vec![None] } else { targets.into_iter().map(Some).collect() };
@@ -381,16 +512,15 @@ fn toml_to_json(v: &toml::Value) -> Value {
 }
 
 /// None: not offered. Some(targets): offered, with these targets (maybe none).
-fn evaluate(p: &Plugin, ai: usize, a: &ActionDef, view: &RecordView, agent_has: bool) -> Option<Vec<String>> {
+fn evaluate(p: &Plugin, ai: usize, a: &ActionDef, view: &RecordView, holds: &dyn Fn() -> bool) -> Option<Vec<String>> {
     let m = &a.matcher;
     let mut hit = false;
     let mut targets: Vec<String> = Vec::new();
 
-    if m.agent_key_added {
-        if !agent_has {
-            return None;
-        }
-        hit = true;
+    match m.service_holds {
+        Some(want) if holds() != want => return None,
+        Some(true) => hit = true,
+        _ => {}
     }
     if let Some(prefix) = &m.url_override_prefix {
         if view.custom(URL_OVERRIDE_FIELD).is_some_and(|v| v.trim().to_lowercase().starts_with(&prefix.to_lowercase())) {
@@ -632,20 +762,22 @@ pub async fn run(app: &AppHandle, uid: &str, plugin: &str, action: &str, target:
 
     let result = match (manifest.runtime.as_str(), plugin, dir) {
         ("builtin", "rdp", None) => rdp::connect(&core, &view, target.as_deref(), param("admin") == true, param("multimon") == true).await,
-        ("builtin", "ssh-agent", None) => {
-            let agent = app.state::<ssh_agent::AgentKeys>();
-            match action {
-                "add" => ssh_agent::add_from_record(&core, &agent, &view, None).await,
-                "add-timed" => {
-                    let minutes = param("minutes").as_u64().unwrap_or(60).clamp(1, 24 * 60) as u32;
-                    ssh_agent::add_from_record(&core, &agent, &view, Some(minutes * 60)).await
+        ("builtin", "command", None) => command::run_override(app, &core, &view).await,
+        ("process", _, Some(_)) if service::Services::is_service(&manifest) => {
+            let mut all = params.as_object().cloned().unwrap_or_default();
+            if let Some(a) = manifest.actions.iter().find(|a| a.id == action) {
+                for k in a.params.keys() {
+                    all.insert(k.clone(), param(k));
                 }
-                "remove" => ssh_agent::remove_for_record(&agent, &view.uid),
-                "session" => ssh_agent::open_session(&core, &agent, &view, target.as_deref()).await,
-                _ => Err(CmdError::new("plugin", "Unknown action.")),
+            }
+            match service::action_message(&core, &manifest, &view, action, target.as_deref(), &Value::Object(all)).await {
+                Ok((msg, fields)) => {
+                    let reply = app.state::<service::Services>().action(plugin, msg).await;
+                    reply.map(|notify| json!({ "message": notify, "_fields": fields }))
+                }
+                Err(e) => Err(e),
             }
         }
-        ("builtin", "command", None) => command::run_override(app, &core, &view).await,
         ("process", _, Some(dir)) => command::run_process(app, &core, &manifest, &dir, action, &view, target.as_deref(), &params).await,
         _ => Err(CmdError::new("plugin", "This plugin cannot run.")),
     };
@@ -656,12 +788,26 @@ pub async fn run(app: &AppHandle, uid: &str, plugin: &str, action: &str, target:
     };
     let names: Vec<&str> = fields.iter().filter_map(|f| f.as_str()).collect();
     log_activity(plugin, action, &view, target.as_deref(), &names, &outcome);
-    result.map(|mut v| {
-        if let Some(o) = v.as_object_mut() {
-            o.remove("_fields");
-        }
-        v
-    })
+    let vpn = view.custom(VPN_FIELD);
+    result.map(|v| with_vpn_reminder(v, vpn.as_deref()))
+}
+
+/// Drops the internal `_fields` and adds "Needs VPN: …" to the result message.
+fn with_vpn_reminder(mut v: Value, vpn: Option<&str>) -> Value {
+    if !v.is_object() {
+        v = json!({});
+    }
+    let o = v.as_object_mut().unwrap();
+    o.remove("_fields");
+    if let Some(vpn) = vpn.map(str::trim).filter(|s| !s.is_empty()) {
+        let reminder = format!("Needs VPN: {vpn}.");
+        let message = match o.get("message").and_then(|m| m.as_str()).filter(|m| !m.is_empty()) {
+            Some(m) => format!("{m} {reminder}"),
+            None => reminder,
+        };
+        o.insert("message".into(), Value::String(message));
+    }
+    v
 }
 
 /// Opens an entry's URL: per-entry override, then a plugin claiming the scheme, then Windows.
@@ -675,7 +821,7 @@ pub async fn open_entry_url(app: &AppHandle, uid: &str) -> CmdResult<Value> {
         let o = o.trim().to_string();
         if let Some(reference) = o.strip_prefix("plugin:") {
             let (plugin, action) = reference.split_once('/').ok_or_else(|| CmdError::new("plugin", "Use plugin:<id>/<action>."))?;
-            let target = host.offered(&view, &policy, false).into_iter().find(|a| a["plugin"] == plugin && a["action"] == action).and_then(|a| a["target"].as_str().map(String::from));
+            let target = host.offered(&view, &policy, &|p| app.state::<service::Services>().holds(p, uid)).into_iter().find(|a| a["plugin"] == plugin && a["action"] == action).and_then(|a| a["target"].as_str().map(String::from));
             return run(app, uid, plugin, action, target, Value::Null).await;
         }
         if o.to_lowercase().starts_with("cmd://") {
@@ -716,8 +862,8 @@ mod tests {
     fn offered_labels(meta: Value) -> Vec<String> {
         let host = PluginHost::default();
         *host.plugins.write().unwrap() = BUILTIN.iter().map(|s| Plugin::new(toml::from_str(s).unwrap(), None, None)).collect();
-        let policy = Policy { trusted_scripts: false, enabled_builtins: vec!["rdp".into(), "ssh-agent".into(), "command".into()] };
-        host.offered(&view(meta), &policy, false)
+        let policy = Policy { enabled_builtins: vec!["rdp".into(), "command".into()], ..Policy::default() };
+        host.offered(&view(meta), &policy, &|_| false)
             .into_iter()
             .map(|a| format!("{}{}", a["reference"].as_str().unwrap(), a["target"].as_str().map(|t| format!(" {t}")).unwrap_or_default()))
             .collect()
@@ -741,15 +887,39 @@ mod tests {
     }
 
     #[test]
-    fn ssh_server_gets_session_not_rdp() {
-        let labels = offered_labels(json!({
-            "title": "Dev Server", "type": "sshKeys",
-            "fields": [{ "type": "host", "values": [{ "hostName": "10.8.86.19", "port": "22" }] }],
-            "secrets": [{ "ref": "f1.private", "type": "privateKey" }, { "ref": "f1.public", "type": "publicKey" }],
-        }));
-        assert!(labels.contains(&"plugin:ssh-agent/add".to_string()));
-        assert!(labels.contains(&"plugin:ssh-agent/session 10.8.86.19:22".to_string()));
-        assert!(!labels.iter().any(|l| l.starts_with("plugin:rdp")));
+    fn service_holds_matcher() {
+        let m: Manifest = toml::from_str(
+            r#"
+            id = "svc"
+            name = "Svc"
+            version = "1"
+            runtime = "process"
+            entry = "svc.exe"
+            [service]
+              [service.feed]
+              has_fields = ["privateKey"]
+            [[action]]
+            id = "add"
+            label = "Add"
+              [action.match]
+              has_fields = ["privateKey"]
+              service_holds = false
+            [[action]]
+            id = "remove"
+            label = "Remove"
+              [action.match]
+              service_holds = true
+            "#,
+        )
+        .unwrap();
+        assert!(service::Services::is_service(&m));
+        let p = Plugin::new(m, Some(PathBuf::from("x")), Some("h".into()));
+        let v = view(json!({ "title": "k", "type": "login", "fields": [], "secrets": [{ "ref": "f1", "type": "privateKey" }] }));
+        let ids = |held: bool| -> Vec<String> {
+            p.manifest.actions.iter().enumerate().filter(|(ai, a)| evaluate(&p, *ai, a, &v, &|| held).is_some()).map(|(_, a)| a.id.clone()).collect()
+        };
+        assert_eq!(ids(false), vec!["add"]);
+        assert_eq!(ids(true), vec!["remove"]);
     }
 
     #[test]
@@ -757,7 +927,7 @@ mod tests {
         let host = PluginHost::default();
         *host.plugins.write().unwrap() = BUILTIN.iter().map(|s| Plugin::new(toml::from_str(s).unwrap(), None, None)).collect();
         let v = view(json!({ "title": "srv [10.0.0.5]", "type": "login", "fields": [], "secrets": [] }));
-        assert!(host.offered(&v, &Policy::default(), false).is_empty());
+        assert!(host.offered(&v, &Policy::default(), &|_| false).is_empty());
         assert!(host.resolve("rdp", "connect", &Policy::default()).is_err());
         assert!(host.for_scheme("rdp", &Policy::default()).is_none());
     }
@@ -769,6 +939,23 @@ mod tests {
             "fields": [{ "type": "url", "values": ["https://github.com"] }], "secrets": [],
         }));
         assert!(labels.is_empty());
+    }
+
+    #[test]
+    fn vpn_reminder_joins_message() {
+        assert_eq!(with_vpn_reminder(json!({ "message": null, "_fields": ["login"] }), Some("Office")), json!({ "message": "Needs VPN: Office." }));
+        assert_eq!(with_vpn_reminder(json!({ "message": "Saved credential used." }), Some(" Office ")), json!({ "message": "Saved credential used. Needs VPN: Office." }));
+        assert_eq!(with_vpn_reminder(json!({ "_fields": [] }), None), json!({}));
+        assert_eq!(with_vpn_reminder(Value::Null, Some("")), json!({}));
+    }
+
+    #[test]
+    fn vpn_field_is_not_matched() {
+        let v = view(json!({ "title": "Box", "type": "login", "fields": [
+            { "type": "text", "label": VPN_FIELD, "custom": true, "values": ["10.0.0.9"] }
+        ] }));
+        assert!(!v.matchable().iter().any(|(_, x)| x == "10.0.0.9"));
+        assert_eq!(v.custom(VPN_FIELD).as_deref(), Some("10.0.0.9"));
     }
 
     #[test]

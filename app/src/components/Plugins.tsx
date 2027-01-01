@@ -1,13 +1,13 @@
 import { FolderOpen, KeyRound, Monitor, Play, RefreshCw, SquareTerminal, Terminal, Timer } from "lucide-solid";
-import { createResource, createSignal, For, Match, onMount, Show, Switch, type Component } from "solid-js";
+import { createEffect, createResource, createSignal, For, Match, onCleanup, onMount, Show, Switch, type Component } from "solid-js";
 import { api, errorMessage } from "../lib/api";
 import { actionLabel, paramDefaults } from "../lib/plugins";
 import { toast } from "../lib/toast";
-import type { PluginAction, PluginInfo, PluginList, PluginStatus, Settings } from "../lib/types";
+import type { PluginAction, PluginInfo, PluginList, PluginSetting, PluginStatus, Settings } from "../lib/types";
 import { Modal } from "./Modal";
 import { Option, Section } from "./SettingsDialog";
 
-/** Asks for an action's parameters (e.g. minutes for a timed SSH key). */
+/** Asks for an action's parameters (e.g. minutes for a timed action). */
 export function PluginParamsDialog(props: {
   action: PluginAction;
   onRun: (params: Record<string, unknown>) => void;
@@ -123,9 +123,10 @@ const STATUS: Record<PluginStatus, { label: string; tone: string }> = {
   unsupported: { label: "Unsupported", tone: "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300" },
 };
 
-/** Plugins, their approval, the SSH agent and the activity log (SPEC §7). */
+/** Plugins, their approval, the plugins' own tabs and the activity log (SPEC §7). */
 export function PluginsDialog(props: { settings: Settings; onSettingsChanged: (s: Settings) => void; onClose: () => void }) {
-  const [tab, setTab] = createSignal<"plugins" | "ssh" | "activity">("plugins");
+  /** "plugins", "activity" or "plugin:<id>". */
+  const [tab, setTab] = createSignal("plugins");
   const [list, setList] = createSignal<PluginList>();
   const [busy, setBusy] = createSignal(false);
 
@@ -140,6 +141,18 @@ export function PluginsDialog(props: { settings: Settings; onSettingsChanged: (s
     }
   };
   onMount(() => void apply(api.pluginsList()));
+
+  // Each plugin that declares a tab gets one while it is on.
+  const tabPlugins = () => (list()?.plugins ?? []).filter((p) => p.tab && (p.status === "builtin" || p.status === "enabled"));
+  const tabs = (): [string, string][] => [
+    ["plugins", "Plugins"],
+    ...tabPlugins().map((p): [string, string] => [`plugin:${p.id}`, p.tab!.label]),
+    ["activity", "Activity"],
+  ];
+  const tabPlugin = () => tabPlugins().find((p) => `plugin:${p.id}` === tab());
+  createEffect(() => {
+    if (tab().startsWith("plugin:") && list() && !tabPlugin()) setTab("plugins");
+  });
 
   const saveSetting = async <K extends keyof Settings>(k: K, v: Settings[K]) => {
     try {
@@ -165,7 +178,7 @@ export function PluginsDialog(props: { settings: Settings; onSettingsChanged: (s
       }
     >
       <div class="flex gap-1 border-b border-zinc-200 px-5 pt-2 text-[12.5px] dark:border-zinc-800">
-        <For each={[["plugins", "Plugins"], ["ssh", "SSH agent"], ["activity", "Activity"]] as const}>
+        <For each={tabs()}>
           {([id, label]) => (
             <button
               class="-mb-px border-b-2 px-3 py-2"
@@ -231,8 +244,8 @@ export function PluginsDialog(props: { settings: Settings; onSettingsChanged: (s
             </div>
           </Match>
 
-          <Match when={tab() === "ssh"}>
-            <SshAgentTab settings={props.settings} onSave={(v) => void saveSetting("ssh_remove_on_lock", v)} />
+          <Match when={tabPlugin()}>
+            {(p) => <PluginTab plugin={p()} onSet={(key, value) => void apply(api.pluginSettingSet(p().id, key, value))} />}
           </Match>
 
           <Match when={tab() === "activity"}>
@@ -296,6 +309,22 @@ function PluginRow(props: {
             public entry fields{p().permissions.fields.length ? `, ${p().permissions.fields.join(", ")}` : ""}
           </span>
         </p>
+        <Show when={p().service}>
+          <p class="text-[11.5px] text-zinc-500">
+            Runs in the background while the vault is unlocked.
+            <Show when={p().feed}>
+              {(f) => (
+                <span class="text-amber-700 dark:text-amber-400">
+                  {" "}
+                  Gets these fields of every entry
+                  {f().has_fields.length ? ` with ${f().has_fields.join(", ")}` : ""}
+                  {f().record_types.length ? ` of type ${f().record_types.join(", ")}` : ""}
+                  {f().when_setting ? " (while its option is on)" : ""} when it starts.
+                </span>
+              )}
+            </Show>
+          </p>
+        </Show>
         <p class="truncate font-mono text-[10.5px] text-zinc-400" title={p().hash ?? ""}>
           {p().dir} · sha256 {p().hash?.slice(0, 16)}…
         </p>
@@ -304,43 +333,141 @@ function PluginRow(props: {
   );
 }
 
-function SshAgentTab(props: { settings: Settings; onSave: (removeOnLock: boolean) => void }) {
-  const [keys, { refetch }] = createResource(() => api.sshAgentKeys());
-  const clear = async () => {
+/** A plugin's own tab: the options its manifest declares, then (services) its live status. */
+function PluginTab(props: { plugin: PluginInfo; onSet: (key: string, value: unknown) => void }) {
+  return (
+    <div class="space-y-5">
+      <Show when={props.plugin.settings.length}>
+        <Section title="Options">
+          <For each={props.plugin.settings}>{(s) => <PluginOption setting={s} onSet={(v) => props.onSet(s.id, v)} />}</For>
+        </Section>
+      </Show>
+      <Show when={props.plugin.service}>
+        <ServicePanel plugin={props.plugin} />
+      </Show>
+    </div>
+  );
+}
+
+function PluginOption(props: { setting: PluginSetting; onSet: (value: unknown) => void }) {
+  const s = () => props.setting;
+  return (
+    <Option label={s().label} hint={s().hint ?? ""}>
+      <Switch>
+        <Match when={s().type === "bool"}>
+          <input type="checkbox" class="h-4 w-4" checked={s().value === true} onChange={(e) => props.onSet(e.currentTarget.checked)} />
+        </Match>
+        <Match when={s().type === "number"}>
+          <input
+            type="number"
+            class="input h-8 w-24 text-[12.5px]"
+            value={String(s().value ?? 0)}
+            onChange={(e) => {
+              const n = Number(e.currentTarget.value);
+              if (Number.isFinite(n)) props.onSet(n);
+            }}
+          />
+        </Match>
+        <Match when={s().type === "string"}>
+          <input
+            type="text"
+            class="input h-8 w-56 text-[12.5px]"
+            value={String(s().value ?? "")}
+            onChange={(e) => props.onSet(e.currentTarget.value)}
+          />
+        </Match>
+      </Switch>
+    </Option>
+  );
+}
+
+const TONE = { ok: "bg-emerald-500", warning: "bg-amber-500", error: "bg-red-500" } as const;
+
+/** Live status a service plugin reports, and the buttons its manifest declares. */
+function ServicePanel(props: { plugin: PluginInfo }) {
+  const id = () => props.plugin.id;
+  const [status, { refetch, mutate }] = createResource(id, (pid) => api.pluginStatus(pid));
+  const [busy, setBusy] = createSignal(false);
+  const timer = setInterval(() => void refetch(), 2000);
+  onCleanup(() => clearInterval(timer));
+
+  const restart = async () => {
+    setBusy(true);
     try {
-      const res = await api.sshAgentClear();
-      toast(res.removed ? `${res.removed} key(s) removed from the SSH agent` : "No keys to remove", "success");
+      mutate(await api.pluginRestart(id()));
+    } catch (e) {
+      toast(errorMessage(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const command = async (c: string) => {
+    try {
+      const res = await api.pluginCommand(id(), c);
+      if (res.message) toast(res.message, "success");
       void refetch();
     } catch (e) {
       toast(errorMessage(e), "error");
     }
   };
+  const st = () => status()?.status;
+  const tone = () => (status()?.running ? TONE[st()?.state ?? "ok"] : "bg-zinc-400");
+
   return (
     <div class="space-y-5">
-      <p class="text-[12px] leading-relaxed text-zinc-500">
-        KeeperPass adds keys to the Windows OpenSSH agent (service “ssh-agent”). The Windows agent keeps keys across
-        reboots, so KeeperPass removes the keys it added when you quit and on the next start.
-      </p>
-      <Option label="Remove keys when KeeperPass locks" hint="Recommended. Timed keys are always removed when they expire.">
-        <input type="checkbox" class="h-4 w-4" checked={props.settings.ssh_remove_on_lock} onChange={(e) => props.onSave(e.currentTarget.checked)} />
-      </Option>
-      <Section title="Keys added by KeeperPass">
-        <div class="rounded-md border border-zinc-200 dark:border-zinc-800">
-          <For each={keys() ?? []} fallback={<p class="px-3 py-3 text-[12px] text-zinc-500">None</p>}>
-            {(k) => (
-              <div class="flex items-center justify-between px-3 py-2 text-[12.5px]">
-                <span>{k.comment}</span>
-                <span class="text-[11.5px] text-zinc-500">
-                  {k.expires ? `until ${new Date(k.expires * 1000).toLocaleTimeString()}` : "until lock"}
-                </span>
-              </div>
-            )}
-          </For>
+      <Section title="Status">
+        <div class="flex items-center gap-2 text-[12.5px]">
+          <span class={`h-2 w-2 shrink-0 rounded-full ${tone()}`} />
+          <span class="font-medium">{status()?.running ? (st()?.label ?? "Running") : "Not running"}</span>
+          <span class="selectable min-w-0 truncate font-mono text-[11.5px] text-zinc-500">{st()?.detail}</span>
         </div>
-        <button class="btn-secondary h-8 px-3 text-[12.5px]" onClick={clear}>
-          Remove all now
-        </button>
+        <Show when={st()?.message ?? status()?.reason}>
+          {(m) => (
+            <p class="selectable rounded-md bg-amber-50 px-3 py-2 text-[12px] leading-relaxed text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+              {m()}
+            </p>
+          )}
+        </Show>
+        <Show when={st()?.note}>
+          <p class="text-[12px] leading-relaxed text-zinc-500">{st()?.note}</p>
+        </Show>
       </Section>
+
+      <Show when={st()?.items}>
+        <Section title={st()?.items_title ?? "Items"}>
+          <div class="divide-y divide-zinc-200 rounded-md border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+            <For each={st()?.items ?? []} fallback={<p class="px-3 py-3 text-[12px] text-zinc-500">{st()?.empty ?? "None"}</p>}>
+              {(it) => (
+                <div class="flex items-center gap-3 px-3 py-2 text-[12.5px]">
+                  <div class="min-w-0 flex-1">
+                    <div class="truncate">{it.title}</div>
+                    <Show when={it.detail}>
+                      <div class="selectable truncate font-mono text-[10.5px] text-zinc-500" title={it.detail}>
+                        {it.detail}
+                      </div>
+                    </Show>
+                  </div>
+                  <span class="shrink-0 text-[11.5px] text-zinc-500">{it.note}</span>
+                </div>
+              )}
+            </For>
+          </div>
+        </Section>
+      </Show>
+      <For each={st()?.errors ?? []}>{(e) => <p class="text-[12px] text-red-600 dark:text-red-400">{e}</p>}</For>
+
+      <div class="flex flex-wrap gap-2">
+        <button class="btn-secondary h-8 px-3 text-[12.5px]" disabled={busy()} onClick={restart}>
+          <RefreshCw size={13} class={busy() ? "animate-spin" : ""} /> Restart
+        </button>
+        <For each={props.plugin.tab?.buttons ?? []}>
+          {(b) => (
+            <button class="btn-ghost h-8 px-3 text-[12.5px]" disabled={!status()?.running} onClick={() => void command(b.command)}>
+              {b.label}
+            </button>
+          )}
+        </For>
+      </div>
     </div>
   );
 }

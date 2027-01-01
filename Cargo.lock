@@ -2206,19 +2206,11 @@ dependencies = [
 name = "keeperpass"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
- "ed25519-dalek",
  "kp-ipc",
- "p256",
- "p384",
- "pkcs8",
  "regex",
- "rsa",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "ssh-encoding",
- "ssh-key",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -2230,6 +2222,25 @@ dependencies = [
  "toml 0.8.23",
  "windows 0.61.3",
  "windows-future 0.2.1",
+ "windows-sys 0.59.0",
+ "zeroize",
+]
+
+[[package]]
+name = "keeperpass-ssh-agent"
+version = "2.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "p256",
+ "p384",
+ "pkcs8",
+ "rsa",
+ "serde_json",
+ "sha2 0.10.9",
+ "signature",
+ "ssh-encoding",
+ "ssh-key",
  "windows-sys 0.59.0",
  "zeroize",
 ]

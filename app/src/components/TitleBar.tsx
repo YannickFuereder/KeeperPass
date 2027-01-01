@@ -31,7 +31,7 @@ export function TitleBar(props: { children?: JSX.Element }) {
         <WindowButton label={maximized() ? "Restore" : "Maximize"} onClick={() => win.toggleMaximize()}>
           {maximized() ? <Copy size={13} stroke-width={1.6} /> : <Square size={12} stroke-width={1.6} />}
         </WindowButton>
-        <WindowButton label="Close to tray" danger onClick={() => win.hide()}>
+        <WindowButton label="Close" danger onClick={() => win.close()}>
           <X size={16} stroke-width={1.6} />
         </WindowButton>
       </div>

@@ -105,8 +105,9 @@ export interface Settings {
   quick_action: "autotype" | "copy-password" | "open-url";
   trusted_scripts: boolean;
   enabled_plugins: string[];
-  ssh_remove_on_lock: boolean;
+  plugin_settings: Record<string, Record<string, unknown>>;
   auto_update: boolean;
+  close_action: "tray" | "minimize" | "quit";
 }
 
 export interface UpdateInfo {
@@ -158,6 +159,40 @@ export interface PluginInfo {
   status: PluginStatus;
   actions: string[];
   permissions: { fields: string[]; capabilities: string[] };
+  /** A tab of the plugin's own in the Plugins dialog, shown while it is on. */
+  tab?: { label: string; buttons: { command: string; label: string }[] } | null;
+  /** Runs in the background while the vault is unlocked. */
+  service: boolean;
+  /** Entries a service gets at start (with the secrets of permissions.fields). */
+  feed?: { has_fields: string[]; record_types: string[]; when_setting?: string | null } | null;
+  settings: PluginSetting[];
+}
+
+export interface PluginSetting {
+  id: string;
+  type: "bool" | "number" | "string";
+  label: string;
+  hint?: string | null;
+  value: unknown;
+}
+
+/** What a service plugin's tab shows (`plugin_status`). */
+export interface ServiceStatus {
+  running: boolean;
+  /** Why it does not run, or why its status could not be read. */
+  reason?: string | null;
+  /** The plugin's own status. */
+  status?: {
+    state?: "ok" | "warning" | "error";
+    label?: string;
+    detail?: string;
+    message?: string | null;
+    note?: string;
+    items_title?: string;
+    empty?: string;
+    items?: { title: string; detail?: string; note?: string }[];
+    errors?: string[];
+  } | null;
 }
 
 export interface PluginList {

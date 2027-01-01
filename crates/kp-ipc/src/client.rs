@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::{AsRawHandle, RawHandle};
+use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -53,11 +54,14 @@ impl EngineClient {
     /// Spawns the engine, performs the key exchange, and returns the client plus a
     /// receiver for engine notifications (e.g. `auth.step`).
     pub fn spawn(exe: &Path, args: &[&str]) -> Result<(Self, Receiver<Notification>), RpcError> {
+        // The engine is a console exe: without CREATE_NO_WINDOW Windows opens a console for it.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut child = Command::new(exe)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()?;
 
         let stdin = child.stdin.take().ok_or(RpcError::Closed)?;

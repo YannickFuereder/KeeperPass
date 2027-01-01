@@ -113,7 +113,7 @@ pub async fn run_override(_app: &AppHandle, core: &Core, view: &RecordView) -> C
 // ---------------------------------------------------------------------------------------------
 // Process runtime
 
-fn interpreter(entry: &Path) -> Command {
+pub(super) fn interpreter(entry: &Path) -> Command {
     let ext = entry.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let mut c = match ext.as_str() {
         "ps1" => {
@@ -144,6 +144,37 @@ fn interpreter(entry: &Path) -> Command {
     c
 }
 
+/// What a process plugin gets of an entry: its public values (without KeeperPass metadata) and
+/// the secrets its manifest asks for (`permissions.fields`, approved with the plugin). Returns
+/// the names of the secrets handed over, for the activity log.
+pub async fn entry_payload(core: &Core, manifest: &Manifest, view: &RecordView) -> CmdResult<(Map<String, Value>, Map<String, Value>, Vec<String>)> {
+    let mut public = Map::new();
+    public.insert("uid".into(), json!(view.uid));
+    for (name, value) in view.matchable() {
+        public.entry(name).or_insert_with(|| json!([])).as_array_mut().unwrap().push(json!(value));
+    }
+
+    let mut fields = Vec::new();
+    let mut secrets = Map::new();
+    for name in requested_fields(manifest) {
+        let names: Vec<String> = if name == "custom:*" {
+            view.matchable().into_iter().map(|(n, _)| n).filter(|n| n.starts_with("custom:")).collect()
+        } else {
+            vec![name.clone()]
+        };
+        for n in names {
+            if view.public(&n).is_some() && n != "login" && n != "url" {
+                continue;
+            }
+            if let Some(v) = fetch(core, view, &n).await? {
+                secrets.insert(n.clone(), json!(v.as_str()));
+                fields.push(n);
+            }
+        }
+    }
+    Ok((public, secrets, fields))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_process(
     app: &AppHandle,
@@ -161,34 +192,7 @@ pub async fn run_process(
         return Err(CmdError::new("plugin", "The plugin's entry file is missing."));
     }
 
-    // Public part of the entry, without KeeperPass metadata.
-    let mut public = Map::new();
-    public.insert("uid".into(), json!(view.uid));
-    for (name, value) in view.matchable() {
-        public.entry(name).or_insert_with(|| json!([])).as_array_mut().unwrap().push(json!(value));
-    }
-
-    // Secrets the user approved for this plugin (the manifest's permissions.fields).
-    let mut fields = Vec::new();
-    let mut secrets = Map::new();
-    let mut held: Vec<Zeroizing<String>> = Vec::new();
-    for name in requested_fields(manifest) {
-        let names: Vec<String> = if name == "custom:*" {
-            view.matchable().into_iter().map(|(n, _)| n).filter(|n| n.starts_with("custom:")).collect()
-        } else {
-            vec![name.clone()]
-        };
-        for n in names {
-            if view.public(&n).is_some() && n != "login" && n != "url" {
-                continue;
-            }
-            if let Some(v) = fetch(core, view, &n).await? {
-                secrets.insert(n.clone(), json!(v.as_str()));
-                held.push(v);
-                fields.push(n);
-            }
-        }
-    }
+    let (public, secrets, fields) = entry_payload(core, manifest, view).await?;
 
     let input = Zeroizing::new(
         serde_json::to_vec(&json!({
@@ -201,7 +205,6 @@ pub async fn run_process(
         .unwrap_or_default(),
     );
     drop(secrets);
-    drop(held);
 
     let mut cmd = interpreter(&entry);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW);

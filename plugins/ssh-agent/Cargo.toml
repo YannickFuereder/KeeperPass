@@ -1,0 +1,31 @@
+[package]
+name = "keeperpass-ssh-agent"
+description = "KeeperPass plugin: an SSH agent that serves the keys in your vault."
+edition.workspace = true
+version = "2.0.0"
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+ssh-encoding = { version = "0.2", features = ["alloc"] }
+ssh-key = { version = "0.6", features = ["alloc", "encryption", "ed25519", "rsa", "p256", "p384"] }
+rsa = { version = "0.9", features = ["pem", "sha2"] }
+ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
+p256 = { version = "0.13", features = ["pkcs8", "pem", "ecdsa"] }
+p384 = { version = "0.13", features = ["pkcs8", "pem", "ecdsa"] }
+pkcs8 = { version = "0.10", features = ["pem", "encryption", "alloc"] }
+signature = "2"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+base64.workspace = true

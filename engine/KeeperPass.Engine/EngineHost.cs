@@ -76,10 +76,16 @@ internal sealed class EngineHost
                 return null;
 
             case "auth.logout":
+            {
+                // Logging out forgets the account on this device, cached vault included.
+                // Locking only stops the engine and keeps the cache.
+                var cache = _auth.Connected is { } connected ? Cache(connected) : null;
                 if (_vault is not null) await _vault.DestroyAsync();
                 _vault = null;
+                cache?.Delete();
                 await _auth.LogoutAsync();
                 return null;
+            }
 
             case "vault.sync":
             {
@@ -278,10 +284,13 @@ internal sealed class EngineHost
     {
         if (_vault is not null) return _vault;
         var auth = _auth.Connected ?? throw new RpcException(RpcErrors.NotAuthenticated, "Not logged in.");
-        var vault = new ProtectedVault(auth, _options.Protect);
+        var vault = new ProtectedVault(auth, _options.Protect, Cache(auth));
         vault.RemoteChanged += () => _ = OnRemoteChangedAsync(vault);
         return _vault = vault;
     }
+
+    private VaultCache Cache(KeeperSecurity.Authentication.IAuthentication auth) =>
+        new(VaultCache.PathFor(_options.DataDirectory, auth.Endpoint.Server, auth.AuthContext.AccountUid));
 
     private async Task OnRemoteChangedAsync(ProtectedVault vault)
     {

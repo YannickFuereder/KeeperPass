@@ -30,12 +30,15 @@ internal sealed class ProtectedVault : VaultOnline
     private readonly KeySealer _sealer = new();
     private readonly bool _protect;
     private readonly Dictionary<string, string[]> _secretRefs = new();
+    private readonly VaultCache? _cache;
     private int _pushPending;
 
-    public ProtectedVault(IAuthentication auth, bool protect)
-        : base(auth, new InMemoryKeeperStorage(), autoKeepAlive: true, usePushNotifications: false)
+    /// <param name="cache">Where the storage is kept between starts; null keeps it in memory only.</param>
+    public ProtectedVault(IAuthentication auth, bool protect, VaultCache? cache)
+        : base(auth, cache?.Load() ?? new InMemoryKeeperStorage(), autoKeepAlive: true, usePushNotifications: false)
     {
         _protect = protect;
+        _cache = cache;
         AutoSync = false;
         auth.PushNotifications?.RegisterCallback(OnPush);
         Secure();
@@ -83,9 +86,16 @@ internal sealed class ProtectedVault : VaultOnline
 
     public Task SyncAsync() => RunAsync(async () =>
     {
-        await SyncDown();
+        await SyncAndStoreAsync();
         return true;
     });
+
+    /// <summary>Incremental sync from the stored token, then the storage is written to the cache.</summary>
+    private async Task SyncAndStoreAsync()
+    {
+        await SyncDown();
+        if (_cache is not null && Storage is InMemoryKeeperStorage storage) _cache.Save(storage);
+    }
 
     /// <summary>References of secret fields that have a value. Call under <see cref="ReadAsync{T}"/>.</summary>
     public IReadOnlyList<string> SecretRefs(string recordUid) =>
@@ -140,7 +150,7 @@ internal sealed class ProtectedVault : VaultOnline
     private async Task<T> WriteAsync<T>(Func<Task<T>> operation) => await RunAsync(async () =>
     {
         var result = await operation();
-        await SyncDown();
+        await SyncAndStoreAsync();
         return result;
     });
 

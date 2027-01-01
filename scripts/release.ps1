@@ -25,7 +25,11 @@ $BaseUrl = "https://github.com/$Repo/releases/download/v$Version"
 
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Version must look like 1.2.3" }
 if ($Repo -notmatch '^[\w.-]+/[\w.-]+$' -or $Repo -like "REPLACE_*") { throw "Set -Repo owner/name" }
-if (-not (Test-Path $KeyPath)) { throw "Signing key not found: $KeyPath" }
+# Signing key: an already-set TAURI_SIGNING_PRIVATE_KEY wins, otherwise read $KeyPath
+$signingKey = if ($env:TAURI_SIGNING_PRIVATE_KEY) { $env:TAURI_SIGNING_PRIVATE_KEY }
+              elseif (Test-Path $KeyPath) { Get-Content $KeyPath -Raw }
+if (-not $signingKey -or -not $signingKey.Trim()) { throw "Signing key is empty or missing: set TAURI_SIGNING_PRIVATE_KEY or fix $KeyPath" }
+$hadKeyEnv = [bool]$env:TAURI_SIGNING_PRIVATE_KEY
 
 # 1. Version
 $confPath = Join-Path $tauri "tauri.conf.json"
@@ -41,16 +45,16 @@ New-Item -ItemType Directory -Force (Join-Path $tauri "binaries") | Out-Null
 Copy-Item (Join-Path $pub "keeperpass-engine.exe") (Join-Path $tauri "binaries\keeperpass-engine-x86_64-pc-windows-msvc.exe") -Force
 
 # 3. App + installer + update signature
-$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content $KeyPath -Raw
-$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+$env:TAURI_SIGNING_PRIVATE_KEY = $signingKey.Trim()
 $env:KEEPERPASS_UPDATE_URL = "https://github.com/$Repo/releases/latest/download/latest.json"
 Push-Location $app
 try {
-    npx tauri build
+    node (Join-Path $PSScriptRoot "tauri-build.cjs") $app
     if ($LASTEXITCODE) { throw "tauri build failed" }
 } finally {
     Pop-Location
-    Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD, Env:KEEPERPASS_UPDATE_URL
+    if (-not $hadKeyEnv) { Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue }
+    Remove-Item Env:KEEPERPASS_UPDATE_URL -ErrorAction SilentlyContinue
 }
 
 # 4. Collect files and write the update feed

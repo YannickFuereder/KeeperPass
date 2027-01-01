@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kp-ipc", "tools/core-spike", "app/src-tauri"]
+members = ["crates/kp-ipc", "tools/core-spike", "app/src-tauri", "plugins/ssh-agent"]
 
 [workspace.package]
 edition = "2021"

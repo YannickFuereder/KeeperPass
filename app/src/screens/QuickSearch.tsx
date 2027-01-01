@@ -1,8 +1,10 @@
-import { Keyboard, KeyRound, Lock, Search } from "lucide-solid";
+import { Keyboard, KeyRound, Lock, Search, ShieldAlert } from "lucide-solid";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { api, errorMessage, events } from "../lib/api";
 import {
+  DEFAULT_ACTION_FIELD,
   folderPaths,
+  metaValue,
   passwordSecret,
   primaryLogin,
   primaryUrl,
@@ -11,6 +13,7 @@ import {
   searchText,
   subtitle,
   totpSecret,
+  VPN_FIELD,
 } from "../lib/records";
 import { actionLabel as pluginLabel, paramDefaults } from "../lib/plugins";
 import type { PluginAction, QuickContext, RecordMeta, Settings, TotpCode, VaultTree } from "../lib/types";
@@ -156,7 +159,31 @@ export function QuickSearch() {
     }),
   );
 
+  // An entry's default action (keeperpass:default-action, e.g. "plugin:rdp/connect") wins over the Enter setting.
+  const pinnedOf = (r: RecordMeta) => {
+    const v = metaValue(r, DEFAULT_ACTION_FIELD);
+    return v?.startsWith("plugin:") ? v : undefined;
+  };
+
+  const runPinned = async (r: RecordMeta, reference: string) => {
+    const known = current()?.uid === r.uid ? pluginActions() : [];
+    const list = known.some((a) => a.reference === reference) ? known : await api.pluginActions(r.uid);
+    const a = list.find((x) => x.reference === reference);
+    if (!a) throw new Error("This entry's default action is not available. Is its plugin turned on?");
+    return api.pluginRun(r.uid, a.plugin, a.action, a.target, paramDefaults(a));
+  };
+
+  const enterLabel = () => {
+    if (autotypeMode()) return "Auto-Type";
+    const r = current();
+    const pin = r && pinnedOf(r);
+    if (!pin) return actionLabel(settings()?.quick_action);
+    return pluginActions().find((a) => a.reference === pin)?.label ?? "Default action";
+  };
+
   const runDefault = (r: RecordMeta) => {
+    const pin = !autotypeMode() && pinnedOf(r);
+    if (pin) return void finish(runPinned(r, pin));
     const id = autotypeMode() ? "autotype" : (settings()?.quick_action ?? "autotype");
     const a = actions(r).find((x) => x.id === id) ?? actions(r)[0];
     void finish(a.run(r));
@@ -295,7 +322,14 @@ export function QuickSearch() {
       <div class="flex h-8 shrink-0 items-center gap-4 border-t border-zinc-200 px-4 text-[11.5px] text-zinc-500 dark:border-zinc-800">
         <Show when={message()} fallback={
           <>
-            <span><span class="kbd">Enter</span> {autotypeMode() ? "Auto-Type" : actionLabel(settings()?.quick_action)}</span>
+            <span><span class="kbd">Enter</span> {enterLabel()}</span>
+            <Show when={current() && metaValue(current()!, VPN_FIELD)}>
+              {(vpn) => (
+                <span class="flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                  <ShieldAlert size={13} /> Needs VPN: {vpn()}
+                </span>
+              )}
+            </Show>
             <span><span class="kbd">Tab</span> Actions</span>
             <span><span class="kbd">Ctrl C</span> Password</span>
             <span><span class="kbd">Ctrl B</span> User</span>
@@ -338,6 +372,17 @@ function Row(props: { record: RecordMeta; path?: string; active: boolean; onHove
           {props.path ? ` · ${props.path}` : ""}
         </div>
       </div>
+      <Show when={metaValue(props.record, VPN_FIELD)}>
+        {(vpn) => (
+          <span
+            class={`flex max-w-40 shrink-0 items-center gap-1 truncate rounded px-1.5 py-0.5 text-[11px] ${props.active ? "bg-white/20" : "bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400"}`}
+            title={`Needs VPN: ${vpn()}`}
+          >
+            <ShieldAlert size={12} class="shrink-0" />
+            <span class="truncate">{vpn()}</span>
+          </span>
+        )}
+      </Show>
       <Show when={props.active && totpSecret(props.record)}>
         {(s) => <Totp uid={props.record.uid} reference={s().ref} />}
       </Show>
